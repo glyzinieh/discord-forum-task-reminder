@@ -26,7 +26,7 @@ function syncForumTasks() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName('Tasks');
   const data = sheet.getDataRange().getValues();
-  
+
   // 既存行を thread_id をキーにしてマップ化
   const existingMap = new Map();
   for (let i = 1; i < data.length; i++) {
@@ -48,37 +48,70 @@ function syncForumTasks() {
   activeThreads.forEach(thread => {
     const threadId = String(thread.id);
     activeIds.add(threadId);
-    
+
     const appliedTagNames = (thread.applied_tags || []).map(id => tagMap.get(id));
     const isDoneByTag = appliedTagNames.includes(DONE_TAG_NAME);
-    const parsedDate = parseDueDate(thread.name);
+    const parsedDateFromTitle = parseDueDate(thread.name);
     const url = `https://discord.com/channels/${GUILD_ID}/${threadId}`;
+
+    let rowNum;
+    let currentTitle = thread.name;
+    let currentDue = '';
+    let currentAssignee = String(thread.owner_id);
+    let currentStatus = isDoneByTag ? '完了' : '未完了';
 
     if (existingMap.has(threadId)) {
       const record = existingMap.get(threadId);
-      const r = record.row;
-      // タイトル更新、タグで完了になっていればステータス更新、タイトルに日付があれば上書き
-      sheet.getRange(r, 2).setValue(thread.name);
-      if (parsedDate) sheet.getRange(r, 3).setValue(parsedDate);
-      if (isDoneByTag) sheet.getRange(r, 5).setValue('完了');
+      rowNum = record.row;
+      currentDue = record.values[2] ? Utilities.formatDate(new Date(record.values[2]), 'Asia/Tokyo', 'yyyy-MM-dd') : '';
+      currentAssignee = String(record.values[3] || thread.owner_id);
+      currentStatus = isDoneByTag ? '完了' : (record.values[4] || '未完了');
+
+      // タイトルが変わっていた場合のみタイトル由来の日付を再反映
+      if (record.values[1] !== thread.name && parsedDateFromTitle) {
+        currentDue = parsedDateFromTitle;
+      }
+      sheet.getRange(rowNum, 2).setValue(currentTitle);
+      sheet.getRange(rowNum, 3).setValue(currentDue);
+      sheet.getRange(rowNum, 5).setValue(currentStatus);
     } else {
       // 新規スレッド：初回メッセージから最初のメンション対象（なければスレッド作成者）を取得
-      let assigneeId = String(thread.owner_id);
+      currentDue = parsedDateFromTitle || '';
       try {
         const firstMsg = callDiscordApi(`/channels/${threadId}/messages/${threadId}`, 'GET');
         if (firstMsg.mentions && firstMsg.mentions.length > 0) {
-          assigneeId = String(firstMsg.mentions[0].id);
+          currentAssignee = String(firstMsg.mentions[0].id);
         }
-      } catch (e) {}
+      } catch (e) { }
 
       sheet.appendRow([
         threadId,
-        thread.name,
-        parsedDate || '',
-        assigneeId,
-        isDoneByTag ? '完了' : '未完了',
+        currentTitle,
+        currentDue,
+        currentAssignee,
+        currentStatus,
         url
       ]);
+      rowNum = sheet.getLastRow();
+    }
+
+    // スレッド内の直近メッセージから「!期限」「!担当」コマンドを検知して反映
+    if (currentStatus !== '完了') {
+      const cmdUpdate = checkThreadCommands(threadId);
+      if (cmdUpdate.updated) {
+        if (cmdUpdate.hasDue) {
+          currentDue = cmdUpdate.dueDate;
+          sheet.getRange(rowNum, 3).setValue(currentDue);
+        }
+        if (cmdUpdate.hasAssignee) {
+          currentAssignee = cmdUpdate.assigneeId;
+          sheet.getRange(rowNum, 4).setValue(currentAssignee);
+        }
+        const dueLabel = currentDue || 'なし';
+        callDiscordApi(`/channels/${threadId}/messages`, 'POST', {
+          content: `✅ タスク情報を更新しました（期限: **${dueLabel}** / 担当: <@${currentAssignee}>）`
+        });
+      }
     }
   });
 
