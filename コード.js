@@ -127,7 +127,52 @@ function syncForumTasks() {
 }
 
 /**
- * 2. 一覧チャンネルの固定メッセージを期限順で更新
+ * スレッド内の最新メッセージから「!期限」「!担当」コマンドを解析
+ */
+function checkThreadCommands(threadId) {
+  const result = { updated: false, hasDue: false, dueDate: '', hasAssignee: false, assigneeId: '' };
+  try {
+    const messages = callDiscordApi(`/channels/${threadId}/messages?limit=5`, 'GET');
+    if (!Array.isArray(messages)) return result;
+
+    // Bot自身の完了返信より新しいメッセージだけを対象にする（古い→新しの順に走査）
+    const recent = [];
+    for (const m of messages) {
+      if (m.author && m.author.bot && String(m.content).startsWith('✅ タスク情報を更新しました')) {
+        break;
+      }
+      recent.unshift(m);
+    }
+
+    for (const m of recent) {
+      if (m.author && m.author.bot) continue;
+      const text = String(m.content || '');
+
+      // !期限 YYYY-MM-DD / !期限 MM/DD / !期限 なし
+      const dueMatch = text.match(/[!！]期限\s*(?:[:：]\s*)?(なし|未定|(?:(\d{4})[/-])?(\d{1,2})[/-](\d{1,2}))/);
+      if (dueMatch) {
+        result.updated = true;
+        result.hasDue = true;
+        if (dueMatch[1] === 'なし' || dueMatch[1] === '未定') {
+          result.dueDate = '';
+        } else {
+          result.dueDate = parseDueDate(`[${dueMatch[1]}]`) || '';
+        }
+      }
+
+      // !担当 @ユーザー
+      if (/[!！]担当/.test(text) && m.mentions && m.mentions.length > 0) {
+        result.updated = true;
+        result.hasAssignee = true;
+        result.assigneeId = String(m.mentions[0].id);
+      }
+    }
+  } catch (e) { }
+  return result;
+}
+
+/**
+ * 2. 一覧チャンネルの固定メッセージを通常メッセージ（見出し＋広い行間）で更新
  */
 function updateDashboardMessage() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
