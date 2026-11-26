@@ -7,7 +7,20 @@ const PROXY_URL = PROPS.getProperty('PROXY_URL');
 const DONE_TAG_NAME = '完了';
 
 /**
- * 1. メイン同期処理（15分〜1時間おきのトリガーに設定）
+ * スプレッドシート起動時にカスタムメニューを追加
+ */
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('📋 タスク管理')
+    .addItem('🔄 Discordと同期して一覧更新', 'syncForumTasks')
+    .addItem('📝 一覧メッセージだけ更新（シート編集後）', 'updateDashboardMessage')
+    .addSeparator()
+    .addItem('⏰ リマインド判定・送信を今すぐ実行', 'sendDailyReminders')
+    .addToUi();
+}
+
+/**
+ * 1. メイン同期処理（15分〜1時間おきのトリガー、またはメニューから実行）
  */
 function syncForumTasks() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
