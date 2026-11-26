@@ -193,52 +193,120 @@ function updateDashboardMessage() {
       return new Date(a[2]) - new Date(b[2]);
     });
 
-  const lines = pending.map(r => {
+  const urgentItems = [];   // 期限超過・今日
+  const upcomingItems = []; // 1〜7日以内
+  const laterItems = [];    // 8日以降
+  const noDueItems = [];    // 期限なし
+
+  pending.forEach(r => {
     const threadId = r[0];
-    const dueStr = r[2] ? Utilities.formatDate(new Date(r[2]), 'Asia/Tokyo', 'yyyy-MM-dd') : '';
     const assignee = r[3] ? `<@${r[3]}>` : '未定';
 
-    let badge = '📌 期限なし';
-    if (dueStr) {
-      const dueDate = new Date(dueStr);
-      dueDate.setHours(0, 0, 0, 0);
-      const diff = Math.round((dueDate - today) / 86400000);
-      if (diff < 0) badge = `🚨 **${dueStr} (${Math.abs(diff)}日超過)**`;
-      else if (diff === 0) badge = `⚠️ **${dueStr} (今日)**`;
-      else if (diff <= 3) badge = `⏳ ${dueStr} (あと${diff}日)`;
-      else badge = `📅 ${dueStr}`;
+    if (!r[2]) {
+      noDueItems.push(`<#${threadId}>\n 担当: ${assignee}`);
+      return;
     }
-    return `${badge}｜<#${threadId}>（担当: ${assignee}）`;
+
+    const dueDate = new Date(r[2]);
+    dueDate.setHours(0, 0, 0, 0);
+    const diff = Math.round((dueDate - today) / 86400000);
+    const shortDate = Utilities.formatDate(dueDate, 'Asia/Tokyo', 'M/d');
+
+    if (diff < 0) {
+      urgentItems.push(`**${shortDate}（${Math.abs(diff)}日超過）**｜<#${threadId}>\n 担当: ${assignee}`);
+    } else if (diff === 0) {
+      urgentItems.push(`**${shortDate}（今日）**｜<#${threadId}>\n 担当: ${assignee}`);
+    } else if (diff <= 7) {
+      upcomingItems.push(`**${shortDate}**（あと${diff}日）｜<#${threadId}>\n 担当: ${assignee}`);
+    } else {
+      laterItems.push(`**${shortDate}**｜<#${threadId}>\n 担当: ${assignee}`);
+    }
   });
 
-  const payload = {
-    embeds: [{
-      title: '📋 未完了タスク一覧（期限順）',
-      description: lines.length > 0 ? lines.join('\n') : '現在未完了のタスクはありません。',
-      color: 3447003,
-      timestamp: new Date().toISOString()
-    }]
-  };
+  // セクションごとのブロック配列を作成（タスク間は空行 \n\n で行間を広げる）
+  const blocks = [];
+  blocks.push(`# 📋 未完了タスク一覧（全 ${pending.length} 件）`);
 
-  const msgId = String(configSheet.getRange('B1').getValue() || '');
-  if (msgId) {
-    try {
-      callDiscordApi(`/channels/${DASHBOARD_CHANNEL_ID}/messages/${msgId}`, 'PATCH', payload);
-      return;
-    } catch (e) {
-      // メッセージが削除されていた場合は新規投稿へフォールバック
+  if (pending.length === 0) {
+    blocks.push('🎉 現在未完了のタスクはありません！');
+  } else {
+    const pushSection = (heading, items) => {
+      if (items.length === 0) return;
+      blocks.push(`\n## ${heading}`);
+      items.forEach(item => blocks.push(item));
+    };
+
+    pushSection('🚨 期限超過・本日締切', urgentItems);
+    pushSection('⏳ 直近7日以内', upcomingItems);
+    pushSection('📅 今後の予定（8日以降）', laterItems);
+    pushSection('📌 期限未設定', noDueItems);
+  }
+
+  const nowStr = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'M/d HH:mm');
+  const sheetUrl = ss.getUrl();
+  blocks.push([
+    '\n---',
+    '### 💡 期限・担当の変更＆完了方法',
+    '• **期限変更：** スレッド内で `!期限 12/15` または `!期限 なし` と送信',
+    '• **担当変更：** スレッド内で `!担当 @メンバー` と送信',
+    `• **完了にする：** スレッドに \`${DONE_TAG_NAME}\` タグを付ける（またはアーカイブ）`,
+    `• **直接編集：** <${sheetUrl}>（※同期まで最大15分 / 最終同期: ${nowStr}）`
+  ].join('\n'));
+
+  // 通常メッセージの2000文字制限に合わせてチャンク分割（ゆとりを持って1800文字基準）
+  const chunks = [];
+  let current = '';
+  blocks.forEach(block => {
+    const separator = current ? '\n\n' : '';
+    if ((current + separator + block).length > 1800) {
+      if (current) chunks.push(current);
+      current = block;
+    } else {
+      current += separator + block;
+    }
+  });
+  if (current) chunks.push(current);
+
+  // 既存メッセージID群（カンマ区切り）を取得して順番に更新・新規投稿・余剰削除
+  const rawIds = String(configSheet.getRange('B1').getValue() || '');
+  const oldIds = rawIds ? rawIds.split(',').map(s => s.trim()).filter(Boolean) : [];
+  const newIds = [];
+
+  for (let i = 0; i < chunks.length; i++) {
+    const payload = {
+      content: chunks[i],
+      allowed_mentions: { parse: [] } // 一覧更新のたびに全員へメンション通知が飛ばないように抑制
+    };
+
+    let updated = false;
+    if (oldIds[i]) {
+      try {
+        callDiscordApi(`/channels/${DASHBOARD_CHANNEL_ID}/messages/${oldIds[i]}`, 'PATCH', payload);
+        newIds.push(oldIds[i]);
+        updated = true;
+      } catch (e) { }
+    }
+
+    if (!updated) {
+      const created = callDiscordApi(`/channels/${DASHBOARD_CHANNEL_ID}/messages`, 'POST', payload);
+      newIds.push(String(created.id));
     }
   }
 
-  const created = callDiscordApi(`/channels/${DASHBOARD_CHANNEL_ID}/messages`, 'POST', payload);
-  configSheet.getRange('B1').setValue(String(created.id));
+  // タスクが減って不要になった古い分割メッセージがあれば削除
+  for (let i = chunks.length; i < oldIds.length; i++) {
+    try {
+      callDiscordApi(`/channels/${DASHBOARD_CHANNEL_ID}/messages/${oldIds[i]}`, 'DELETE');
+    } catch (e) { }
+  }
+
+  configSheet.getRange('B1').setValue(newIds.join(','));
 }
 
 /**
  * 3. 朝9時の定期リマインド（毎日午前9時〜10時のトリガーに設定）
  */
 function sendDailyReminders() {
-  // 最新のステータスを反映してからチェック
   syncForumTasks();
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -257,7 +325,7 @@ function sendDailyReminders() {
     const diff = Math.round((dueDate - today) / 86400000);
     if (![1, 0, -1, -3].includes(diff)) return;
 
-    const dueStr = Utilities.formatDate(dueDate, 'Asia/Tokyo', 'yyyy-MM-dd');
+    const dueStr = Utilities.formatDate(dueDate, 'Asia/Tokyo', 'M/d');
     const mention = assigneeId ? `<@${assigneeId}> ` : '';
     let content = '';
 
