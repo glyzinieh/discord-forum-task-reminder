@@ -95,6 +95,15 @@ function syncForumTasks() {
       rowNum = sheet.getLastRow();
     }
 
+    // 完了タグが付いているのにアーカイブされていないスレッドは自動アーカイブする
+    if (isDoneByTag && !thread.archived) {
+      try {
+        callDiscordApi(`/channels/${threadId}`, 'PATCH', { archived: true });
+      } catch (e) {
+        console.warn(`スレッド ${threadId} のアーカイブに失敗しました: ${e.message}`);
+      }
+    }
+
     // スレッド内の直近メッセージから「!期限」「!担当」コマンドを検知して反映
     if (currentStatus !== '完了') {
       const cmdUpdate = checkThreadCommands(threadId);
@@ -249,7 +258,7 @@ function updateDashboardMessage() {
     '### 💡 期限・担当の変更＆完了方法',
     '• **期限変更：** スレッド内で `!期限 12/15` または `!期限 なし` と送信',
     '• **担当変更：** スレッド内で `!担当 @メンバー` と送信',
-    `• **完了にする：** スレッドに \`${DONE_TAG_NAME}\` タグを付ける（またはアーカイブ）`,
+    `• **完了にする：** スレッドに \`${DONE_TAG_NAME}\` タグを付ける（自動でアーカイブされます / アーカイブでも完了扱い）`,
     `• **直接編集：** <${sheetUrl}>（※同期まで最大15分 / 最終同期: ${nowStr}）`
   ].join('\n'));
 
