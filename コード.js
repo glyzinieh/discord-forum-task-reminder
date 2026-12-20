@@ -259,7 +259,7 @@ function updateDashboardMessage() {
     '• **期限変更：** スレッド内で `!期限 12/15` または `!期限 なし` と送信',
     '• **担当変更：** スレッド内で `!担当 @メンバー` と送信',
     `• **完了にする：** スレッドに \`${DONE_TAG_NAME}\` タグを付ける（自動でアーカイブされます / アーカイブでも完了扱い）`,
-    `• **直接編集：** <${sheetUrl}>（※同期まで最大15分 / 最終同期: ${nowStr}）`
+    `• **直接編集：** <${sheetUrl}>（※同期まで最大30分 / 最終同期: ${nowStr}）`
   ].join('\n'));
 
   // 通常メッセージの2000文字制限に合わせてチャンク分割（ゆとりを持って1800文字基準）
@@ -342,8 +342,42 @@ function sendDailyReminders() {
     else if (diff === 0) content = `${mention}⚠️ **本日（${dueStr}）** が期限です！`;
     else content = `${mention}🚨 期限（${dueStr}）を **${Math.abs(diff)}日超過** しています。完了したら「${DONE_TAG_NAME}」タグを付けてください。`;
 
-    callDiscordApi(`/channels/${threadId}/messages`, 'POST', { content });
+    postReminder(threadId, content);
   });
+}
+
+function getReminderMessageIds() {
+  try {
+    const value = PROPS.getProperty('LAST_REMINDER_MESSAGE_IDS');
+    const ids = value ? JSON.parse(value) : {};
+    return ids && typeof ids === 'object' && !Array.isArray(ids) ? ids : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveReminderMessageIds(ids) {
+  PROPS.setProperty('LAST_REMINDER_MESSAGE_IDS', JSON.stringify(ids));
+}
+
+function postReminder(threadId, content) {
+  const ids = getReminderMessageIds();
+  const key = String(threadId);
+  const previousId = ids[key];
+
+  if (previousId) {
+    try {
+      callDiscordApi(`/channels/${threadId}/messages/${previousId}`, 'DELETE');
+      delete ids[key];
+      saveReminderMessageIds(ids);
+    } catch (e) {
+      console.warn(`前回のリマインド ${previousId} の削除に失敗しました: ${e.message}`);
+    }
+  }
+
+  const created = callDiscordApi(`/channels/${threadId}/messages`, 'POST', { content });
+  ids[key] = String(created.id);
+  saveReminderMessageIds(ids);
 }
 
 function parseDueDate(title) {
