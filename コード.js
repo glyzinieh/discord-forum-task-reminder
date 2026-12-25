@@ -48,6 +48,7 @@ function syncForumTasks() {
   activeThreads.forEach(thread => {
     const threadId = String(thread.id);
     activeIds.add(threadId);
+    const wasCompleted = existingMap.has(threadId) && existingMap.get(threadId).values[4] === '完了';
 
     const appliedTagNames = (thread.applied_tags || []).map(id => tagMap.get(id));
     const isDoneByTag = appliedTagNames.includes(DONE_TAG_NAME);
@@ -95,6 +96,11 @@ function syncForumTasks() {
       rowNum = sheet.getLastRow();
     }
 
+    // 完了タグが新たに付いた場合はスレッド内に完了メッセージを投稿
+    if (isDoneByTag && !wasCompleted) {
+      postCompletionMessage(threadId);
+    }
+
     // 完了タグが付いているのにアーカイブされていないスレッドは自動アーカイブする
     if (isDoneByTag && !thread.archived) {
       try {
@@ -128,11 +134,37 @@ function syncForumTasks() {
   existingMap.forEach((record, threadId) => {
     if (!activeIds.has(threadId) && record.values[4] !== '完了') {
       sheet.getRange(record.row, 5).setValue('完了');
+      postCompletionMessage(threadId, true);
     }
   });
 
   SpreadsheetApp.flush();
   updateDashboardMessage();
+}
+
+/**
+ * スレッド内に完了メッセージを投稿
+ * @param {boolean} unarchive - アーカイブ済みスレッドの場合は一時的にアーカイブを解除
+ */
+function postCompletionMessage(threadId, unarchive = false) {
+  try {
+    if (unarchive) {
+      callDiscordApi(`/channels/${threadId}`, 'PATCH', { archived: false });
+    }
+    callDiscordApi(`/channels/${threadId}/messages`, 'POST', {
+      content: `🎉 **タスクが完了しました！**\nおつかれさまでした。`
+    });
+  } catch (e) {
+    console.warn(`スレッド ${threadId} への完了メッセージ投稿に失敗しました: ${e.message}`);
+  } finally {
+    if (unarchive) {
+      try {
+        callDiscordApi(`/channels/${threadId}`, 'PATCH', { archived: true });
+      } catch (e) {
+        console.warn(`スレッド ${threadId} の再アーカイブに失敗しました: ${e.message}`);
+      }
+    }
+  }
 }
 
 /**
