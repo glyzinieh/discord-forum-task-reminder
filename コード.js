@@ -110,7 +110,7 @@ function syncForumTasks() {
       }
     }
 
-    // スレッド内の直近メッセージから「!期限」「!担当」コマンドを検知して反映
+    // スレッド内の直近メッセージから「!期限」「!担当」「!完了」コマンドを検知して反映
     if (currentStatus !== '完了') {
       const cmdUpdate = checkThreadCommands(threadId);
       if (cmdUpdate.updated) {
@@ -122,10 +122,24 @@ function syncForumTasks() {
           currentAssignee = cmdUpdate.assigneeId;
           sheet.getRange(rowNum, 4).setValue(currentAssignee);
         }
-        const dueLabel = currentDue || 'なし';
-        callDiscordApi(`/channels/${threadId}/messages`, 'POST', {
-          content: `✅ タスク情報を更新しました（期限: **${dueLabel}** / 担当: <@${currentAssignee}>）`
-        });
+
+        if (cmdUpdate.hasComplete) {
+          currentStatus = '完了';
+          sheet.getRange(rowNum, 5).setValue(currentStatus);
+          postCompletionMessage(threadId);
+          if (!thread.archived) {
+            try {
+              callDiscordApi(`/channels/${threadId}`, 'PATCH', { archived: true });
+            } catch (e) {
+              console.warn(`スレッド ${threadId} のアーカイブに失敗しました: ${e.message}`);
+            }
+          }
+        } else {
+          const dueLabel = currentDue || 'なし';
+          callDiscordApi(`/channels/${threadId}/messages`, 'POST', {
+            content: `✅ タスク情報を更新しました（期限: **${dueLabel}** / 担当: <@${currentAssignee}>）`
+          });
+        }
       }
     }
   });
@@ -168,10 +182,10 @@ function postCompletionMessage(threadId, unarchive = false) {
 }
 
 /**
- * スレッド内の最新メッセージから「!期限」「!担当」コマンドを解析
+ * スレッド内の最新メッセージから「!期限」「!担当」「!完了」コマンドを解析
  */
 function checkThreadCommands(threadId) {
-  const result = { updated: false, hasDue: false, dueDate: '', hasAssignee: false, assigneeId: '' };
+  const result = { updated: false, hasDue: false, dueDate: '', hasAssignee: false, assigneeId: '', hasComplete: false };
   try {
     const messages = callDiscordApi(`/channels/${threadId}/messages?limit=5`, 'GET');
     if (!Array.isArray(messages)) return result;
@@ -206,6 +220,12 @@ function checkThreadCommands(threadId) {
         result.updated = true;
         result.hasAssignee = true;
         result.assigneeId = String(m.mentions[0].id);
+      }
+
+      // !完了
+      if (/[!！]完了/.test(text)) {
+        result.updated = true;
+        result.hasComplete = true;
       }
     }
   } catch (e) { }
@@ -290,7 +310,7 @@ function updateDashboardMessage() {
     '### 💡 期限・担当の変更＆完了方法',
     '• **期限変更：** スレッド内で `!期限 12/15` または `!期限 なし` と送信',
     '• **担当変更：** スレッド内で `!担当 @メンバー` と送信',
-    `• **完了にする：** スレッドに \`${DONE_TAG_NAME}\` タグを付ける（自動でアーカイブされます / アーカイブでも完了扱い）`,
+    `• **完了にする：** スレッド内で \`!完了\` と送信、または \`${DONE_TAG_NAME}\` タグを付ける（自動でアーカイブされます / アーカイブでも完了扱い）`,
     `• **直接編集：** <${sheetUrl}>（※同期まで最大30分 / 最終同期: ${nowStr}）`
   ].join('\n'));
 
@@ -372,7 +392,7 @@ function sendDailyReminders() {
 
     if (diff === 1) content = `${mention}⏰ **明日（${dueStr}）** が期限です。`;
     else if (diff === 0) content = `${mention}⚠️ **本日（${dueStr}）** が期限です！`;
-    else content = `${mention}🚨 期限（${dueStr}）を **${Math.abs(diff)}日超過** しています。完了したら「${DONE_TAG_NAME}」タグを付けてください。`;
+    else content = `${mention}🚨 期限（${dueStr}）を **${Math.abs(diff)}日超過** しています。完了したらスレッド内で \`!完了\` と送信するか、「${DONE_TAG_NAME}」タグを付けてください。`;
 
     postReminder(threadId, content);
   });
