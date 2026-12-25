@@ -39,6 +39,8 @@ function syncForumTasks() {
   const forumInfo = callDiscordApi(`/channels/${FORUM_CHANNEL_ID}`, 'GET');
   const tagMap = new Map();
   (forumInfo.available_tags || []).forEach(t => tagMap.set(t.id, t.name));
+  const doneTag = (forumInfo.available_tags || []).find(t => t.name === DONE_TAG_NAME);
+  const doneTagId = doneTag ? String(doneTag.id) : null;
 
   // サーバー内のアクティブスレッド一覧を取得して対象フォーラムでフィルタ
   const activeRes = callDiscordApi(`/guilds/${GUILD_ID}/threads/active`, 'GET');
@@ -142,18 +144,46 @@ function syncForumTasks() {
         }
       }
     }
+
+    if (currentStatus === '完了' && !isDoneByTag) {
+      applyCompletionTag(threadId, thread.applied_tags || [], doneTagId);
+    }
   });
 
   // アクティブ一覧から消えた（アーカイブされた）スレッドを自動完了にする
   existingMap.forEach((record, threadId) => {
     if (!activeIds.has(threadId) && record.values[4] !== '完了') {
       sheet.getRange(record.row, 5).setValue('完了');
+      try {
+        const archivedThread = callDiscordApi(`/channels/${threadId}`, 'GET');
+        applyCompletionTag(threadId, archivedThread.applied_tags || [], doneTagId);
+      } catch (e) {
+        console.warn(`スレッド ${threadId} の完了タグ取得に失敗しました: ${e.message}`);
+      }
       postCompletionMessage(threadId, true);
     }
   });
 
   SpreadsheetApp.flush();
   updateDashboardMessage();
+}
+
+function applyCompletionTag(threadId, appliedTags, doneTagId) {
+  if (!doneTagId) {
+    console.warn(`フォーラムに「${DONE_TAG_NAME}」タグが見つかりません。`);
+    return;
+  }
+
+  const tags = appliedTags.map(String);
+  if (tags.includes(doneTagId)) return;
+
+  try {
+    callDiscordApi(`/channels/${threadId}`, 'PATCH', {
+      applied_tags: [...new Set([...tags, doneTagId])]
+    });
+  } catch (e) {
+    console.warn(`スレッド ${threadId} への完了タグ付与に失敗しました: ${e.message}`);
+  }
 }
 
 /**
